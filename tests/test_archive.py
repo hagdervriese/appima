@@ -39,8 +39,15 @@ def _build_studio_tar_gz(dest: Path, version: str = "2026.1.0") -> None:
         product = {
             "name": "Android Studio",
             "version": version,
+            "productCode": "AI",
             "svgIconPath": "bin/studio.svg",
-            "launch": [{"launcherPath": "bin/studio"}],
+            "launch": [
+                {
+                    "os": "Linux",
+                    "launcherPath": "bin/studio",
+                    "startupWmClass": "jetbrains-studio",
+                }
+            ],
         }
         add_bytes("product-info.json", json.dumps(product).encode("utf-8"))
         add_bytes("bin/studio", _make_elf(version.encode()), mode=0o755)
@@ -143,6 +150,7 @@ class ArchiveFormatTests(unittest.TestCase):
             self.assertTrue(rec.icon_path.endswith(".svg"))
             desktop_txt = Path(rec.desktop_file).read_text(encoding="utf-8")
             self.assertIn(f"Exec={rec.exec_path}", desktop_txt)
+            self.assertIn("StartupWMClass=jetbrains-studio", desktop_txt)
 
             # 2. Electron / Antigravity style .zip
             ag_zip = root / "Antigravity-x64.zip"

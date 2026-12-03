@@ -281,10 +281,25 @@ def inspect_portable_directory(
                 if svg_rel and (content_root / svg_rel).is_file():
                     icon_file = content_root / svg_rel
                 launches = data.get("launch")
-                if isinstance(launches, list) and launches and isinstance(launches[0], dict):
-                    lp = str(launches[0].get("launcherPath") or "").strip()
-                    if lp and (content_root / lp).is_file():
-                        exec_relpath = lp
+                if isinstance(launches, list) and launches:
+                    selected = next(
+                        (
+                            item
+                            for item in launches
+                            if isinstance(item, dict)
+                            and str(item.get("os") or "").lower() == "linux"
+                        ),
+                        launches[0] if isinstance(launches[0], dict) else None,
+                    )
+                    if isinstance(selected, dict):
+                        lp = str(selected.get("launcherPath") or "").strip()
+                        if lp and (content_root / lp).is_file():
+                            exec_relpath = lp
+                        swm = str(selected.get("startupWmClass") or "").strip()
+                        if swm:
+                            wm_class = swm
+                if not wm_class and str(data.get("productCode") or "").strip() == "AI":
+                    wm_class = "jetbrains-studio"
         except (OSError, json.JSONDecodeError):
             pass
 
