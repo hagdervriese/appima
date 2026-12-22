@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.server
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +12,12 @@ from appima.providers.base import (
     extract_version_from_filename,
     is_newer_version,
     normalize_version,
+)
+from appima.providers.direct_url import (
+    DirectUrlProvider,
+    extract_download_links_from_html,
+    extract_version_from_url,
+    select_download_link,
 )
 from appima.providers.github import (
     find_checksum_asset_url,
@@ -83,6 +91,89 @@ class ProviderTests(unittest.TestCase):
             find_checksum_asset_url(assets[:1] + assets[2:], "Tool-1.0.AppImage"),
             "https://x/SHA256SUMS",
         )
+
+    def test_url_path_version_and_html_download_page_discovery(self) -> None:
+        self.assertEqual(
+            extract_version_from_url(
+                "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-x64/Antigravity.tar.gz"
+            ),
+            "2.42.0",
+        )
+
+        sample_html = """
+        <html><body>
+          <a href="https://example.com/2.42.0/win64/Antigravity.zip">Windows</a>
+          <a href="https://example.com/2.42.0/macos/Antigravity.dmg">macOS</a>
+          <a href="https://example.com/2.42.0-999/linux-arm/Antigravity.tar.gz">Linux ARM</a>
+          <a href="https://example.com/2.42.0-999/linux-x64/Antigravity.tar.gz">Linux x64</a>
+        </body></html>
+        """
+        links = extract_download_links_from_html(sample_html, "https://example.com/download")
+        self.assertEqual(len(links), 2)
+
+        with patch("platform.machine", return_value="x86_64"):
+            self.assertEqual(
+                select_download_link(links),
+                "https://example.com/2.42.0-999/linux-x64/Antigravity.tar.gz",
+            )
+        with patch("platform.machine", return_value="aarch64"):
+            self.assertEqual(
+                select_download_link(links),
+                "https://example.com/2.42.0-999/linux-arm/Antigravity.tar.gz",
+            )
+
+    def test_direct_url_provider_resolves_html_download_page(self) -> None:
+        payload = b"fake-tar-gz-bytes"
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self) -> None:  # noqa: N802
+                if self.path == "/download":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-tar")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("ETag", '"abc123"')
+                    self.end_headers()
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/download":
+                    body = (
+                        f'<a href="/releases/2.42.0-123/linux-x64/Antigravity.tar.gz">Download</a>'
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-tar")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with patch("platform.machine", return_value="x86_64"):
+                rel = DirectUrlProvider().resolve_latest(f"http://127.0.0.1:{port}/download")
+            self.assertEqual(rel.version, "2.42.0")
+            self.assertEqual(rel.filename, "Antigravity.tar.gz")
+            self.assertEqual(
+                rel.download_url,
+                f"http://127.0.0.1:{port}/releases/2.42.0-123/linux-x64/Antigravity.tar.gz",
+            )
+            self.assertEqual(rel.size_bytes, len(payload))
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

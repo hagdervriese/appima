@@ -182,16 +182,25 @@ class ArchiveFormatTests(unittest.TestCase):
 
             png_payload = b"\x89PNG\r\n\x1a\n" + b"real-icon-data" * 20
             decoy_payload = b"\x89PNG\r\n\x1a\n" + b"decoy" * 50
+            pkg_payload = json.dumps(
+                {"name": "antigravity", "productName": "Antigravity", "version": "2.42.0"}
+            ).encode("utf-8")
+            # Also put an Electron runtime `version` file — app.asar package.json must win!
+            (app_dir / "version").write_text("44.9.1\n", encoding="utf-8")
             header_obj = {
                 "files": {
                     "icon.png": {"size": len(png_payload), "offset": "0"},
+                    "package.json": {
+                        "size": len(pkg_payload),
+                        "offset": str(len(png_payload)),
+                    },
                     "node_modules": {
                         "files": {
                             "pkg": {
                                 "files": {
                                     "icon.png": {
                                         "size": len(decoy_payload),
-                                        "offset": str(len(png_payload)),
+                                        "offset": str(len(png_payload) + len(pkg_payload)),
                                     }
                                 }
                             }
@@ -207,10 +216,11 @@ class ArchiveFormatTests(unittest.TestCase):
             header_size = 8 + padded_len
             pickle_hdr = struct.pack("<IIII", 4, header_size, 4 + padded_len, str_len)
             (res_dir / "app.asar").write_bytes(
-                pickle_hdr + header_padded + png_payload + decoy_payload
+                pickle_hdr + header_padded + png_payload + pkg_payload + decoy_payload
             )
 
             rec = mgr.install_app(str(app_dir))
+            self.assertEqual(rec.installed_version, "2.42.0")
             icon_p = Path(rec.icon_path)
             self.assertTrue(icon_p.is_file())
             self.assertEqual(icon_p.parent.resolve(), (root / "Apps" / ".icons").resolve())

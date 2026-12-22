@@ -96,6 +96,7 @@ class HeadResult:
     last_modified: str = ""
     content_length: int | None = None
     filename: str = ""
+    content_type: str = ""
 
 
 def _build_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -183,12 +184,15 @@ def _head_from_response(resp: Any) -> HeadResult:
     final_url = resp.geturl()
     cl_raw = resp.headers.get("Content-Length")
     content_length = int(cl_raw) if cl_raw and cl_raw.isdigit() else None
+    raw_ct = resp.headers.get("Content-Type") or ""
+    content_type = raw_ct.split(";", 1)[0].strip().lower()
     return HeadResult(
         final_url=final_url,
         etag=(resp.headers.get("ETag") or "").strip(),
         last_modified=(resp.headers.get("Last-Modified") or "").strip(),
         content_length=content_length,
         filename=_extract_filename(final_url, resp.headers.get("Content-Disposition")),
+        content_type=content_type,
     )
 
 

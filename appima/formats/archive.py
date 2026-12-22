@@ -328,13 +328,8 @@ def inspect_portable_directory(
         except OSError:
             pass
 
-    # 3. Electron / generic `version` or `resources/app/package.json`
-    if not version:
-        ver_file = content_root / "version"
-        if ver_file.is_file() and ver_file.stat().st_size < 128:
-            raw_ver = ver_file.read_text(encoding="utf-8", errors="replace").strip()
-            if raw_ver and len(raw_ver.splitlines()) == 1:
-                version = raw_ver
+    # 3. Electron `resources/app/package.json` or `resources/app.asar` package.json
+    # (preferred over top-level `version` file, which often holds the Electron runtime version)
     pkg_json = content_root / "resources" / "app" / "package.json"
     if pkg_json.is_file():
         try:
@@ -348,6 +343,25 @@ def inspect_portable_directory(
                     comment = str(pkg["description"]).strip()
         except (OSError, json.JSONDecodeError):
             pass
+
+    if not version or not name:
+        asar_pkg = _read_electron_asar_package_json(content_root)
+        if asar_pkg:
+            if not name:
+                name = str(
+                    asar_pkg.get("productName") or asar_pkg.get("name") or ""
+                ).strip()
+            if not version and asar_pkg.get("version"):
+                version = str(asar_pkg["version"]).strip()
+            if not comment and asar_pkg.get("description"):
+                comment = str(asar_pkg["description"]).strip()
+
+    if not version:
+        ver_file = content_root / "version"
+        if ver_file.is_file() and ver_file.stat().st_size < 128:
+            raw_ver = ver_file.read_text(encoding="utf-8", errors="replace").strip()
+            if raw_ver and len(raw_ver.splitlines()) == 1:
+                version = raw_ver
 
     # 4. Auto-detect main executable if not already declared
     if not exec_relpath:
@@ -505,6 +519,46 @@ def _find_best_icon(
         return None
     candidates.sort(key=lambda item: (-item[0], -item[1], item[2].name))
     return candidates[0][2]
+
+
+def _read_electron_asar_package_json(content_root: Path) -> dict[str, object] | None:
+    """Read top-level package.json from Electron's resources/app.asar if present."""
+    asar_path = content_root / "resources" / "app.asar"
+    if not asar_path.is_file():
+        return None
+    try:
+        file_size = asar_path.stat().st_size
+        with asar_path.open("rb") as fh:
+            hdr = fh.read(16)
+            if len(hdr) < 16:
+                return None
+            header_size = struct.unpack("<I", hdr[4:8])[0]
+            str_len = struct.unpack("<I", hdr[12:16])[0]
+            data_base = 8 + header_size
+            if str_len <= 0 or str_len > 32 * 1024 * 1024 or data_base >= file_size:
+                return None
+            meta = json.loads(fh.read(str_len).decode("utf-8"))
+            files = meta.get("files") if isinstance(meta, dict) else None
+            entry = files.get("package.json") if isinstance(files, dict) else None
+            if not isinstance(entry, dict):
+                return None
+            size_val = entry.get("size", 0)
+            off_str = entry.get("offset")
+            if (
+                not isinstance(size_val, int)
+                or size_val <= 0
+                or size_val > 2 * 1024 * 1024
+                or off_str is None
+            ):
+                return None
+            abs_off = data_base + int(str(off_str))
+            if abs_off < data_base or abs_off + size_val > file_size:
+                return None
+            fh.seek(abs_off)
+            parsed = json.loads(fh.read(size_val).decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, struct.error, json.JSONDecodeError):
+        return None
 
 
 def _extract_icon_from_electron_asar(
