@@ -311,6 +311,61 @@ class ArchiveFormatTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_cross_format_update_archive_to_appimage_and_rollback(self) -> None:
+        """Updating an archive app whose upstream switches to .AppImage (like Antigravity 2.43.1)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = self._make_manager(root)
+
+            tar_v1 = root / "antigravity-2.42.0.tar.gz"
+            _build_studio_tar_gz(tar_v1, version="2.42.0")
+            appimage_v2 = _make_elf(b"antigravity-2.43.1-appimage")
+
+            state = _ArchiveServerState(
+                tar_v1.read_bytes(), "Antigravity-2.42.0.tar.gz", '"v242"'
+            )
+            server, url = _start_archive_server(state)
+            try:
+                rec = mgr.install_app(url, custom_name="Antigravity")
+                self.assertEqual(rec.format, "archive")
+                old_dir = Path(rec.install_path)
+                self.assertTrue(old_dir.is_dir())
+
+                # Upstream switches to an AppImage in 2.43.1
+                state.payload = appimage_v2
+                state.filename = "Antigravity-2.43.1.AppImage"
+                state.etag = '"v243"'
+
+                chk = mgr.check_update(rec.id)
+                self.assertTrue(chk.update_available)
+                self.assertEqual(chk.available_version, "2.43.1")
+
+                updated = mgr.update_app(rec.id)
+                self.assertEqual(updated.format, "appimage")
+                self.assertEqual(updated.installed_version, "2.43.1")
+                self.assertEqual(updated.exec_path, "")
+                new_bin = Path(updated.install_path)
+                self.assertTrue(new_bin.is_file())
+                self.assertTrue(new_bin.name.endswith(".AppImage"))
+                # Old archive folder must be cleaned up from Apps/
+                self.assertFalse(old_dir.exists())
+                # Backup preserves the old archive folder for rollback
+                self.assertTrue(updated.has_backup)
+                self.assertTrue(Path(updated.backup_path).is_dir())
+                desktop_txt = Path(updated.desktop_file).read_text(encoding="utf-8")
+                self.assertIn(f"Exec={new_bin}", desktop_txt)
+
+                # Cross-format rollback restores the old archive folder and deletes the AppImage
+                rolled = mgr.rollback_app(rec.id)
+                self.assertEqual(rolled.format, "archive")
+                self.assertEqual(rolled.installed_version, "2.42.0")
+                self.assertTrue(Path(rolled.install_path).is_dir())
+                self.assertTrue(Path(rolled.exec_path).is_file())
+                self.assertFalse(new_bin.exists())
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_scan_and_adopt_extracted_folder_in_apps_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

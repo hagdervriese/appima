@@ -608,62 +608,75 @@ class AppManager:
             else:
                 checksum_value = compute_file_hash(staged_path, "sha256")
 
-            fmt = self._format_by_id(record.format)
+            new_fmt = self._resolve_format(staged_path)
             current_path = Path(record.install_path)
             apps_dir = self.config.apps_dir.expanduser().resolve()
             apps_dir.mkdir(parents=True, exist_ok=True)
 
-            if record.format == "archive":
-                # Back up existing directory before replacing
-                if self.config.keep_backup and current_path.is_dir():
-                    self.paths.backups_dir.mkdir(parents=True, exist_ok=True)
-                    if record.backup_path:
-                        bp = Path(record.backup_path)
-                        if bp.is_dir():
-                            shutil.rmtree(bp, ignore_errors=True)
-                        else:
-                            bp.unlink(missing_ok=True)
-                    safe_ver = slugify_app_id(record.installed_version or "prev")
-                    backup_dir = self.paths.backups_dir / f"{record.id}-{safe_ver}"
-                    if backup_dir.exists():
-                        shutil.rmtree(backup_dir)
-                    shutil.copytree(current_path, backup_dir, symlinks=True)
-                    record.backup_path = str(backup_dir)
-                    record.backup_version = record.installed_version
+            # Validate/inspect AppImage before touching the existing installation
+            metadata = (
+                new_fmt.inspect(staged_path)
+                if new_fmt.format_id == "appimage"
+                else None
+            )
 
-                target_path = fmt.install_file(
+            # Back up current installation (works whether old format was archive dir or AppImage file)
+            if self.config.keep_backup and current_path.exists():
+                self.paths.backups_dir.mkdir(parents=True, exist_ok=True)
+                if record.backup_path:
+                    bp = Path(record.backup_path)
+                    if bp.is_dir():
+                        shutil.rmtree(bp, ignore_errors=True)
+                    else:
+                        bp.unlink(missing_ok=True)
+                safe_ver = slugify_app_id(record.installed_version or "prev")
+                if current_path.is_dir():
+                    backup_dest = self.paths.backups_dir / f"{record.id}-{safe_ver}"
+                    if backup_dest.exists():
+                        shutil.rmtree(backup_dest)
+                    shutil.copytree(current_path, backup_dest, symlinks=True)
+                else:
+                    backup_dest = (
+                        self.paths.backups_dir / f"{record.id}-{safe_ver}.AppImage"
+                    )
+                    shutil.copy2(current_path, backup_dest)
+                record.backup_path = str(backup_dest)
+                record.backup_version = record.installed_version
+
+            if new_fmt.format_id == "archive":
+                target_path = new_fmt.install_file(
                     staged_path, apps_dir, record.id, in_place=False
                 )
                 try:
-                    if current_path.resolve() != target_path.resolve() and current_path.is_dir():
-                        shutil.rmtree(current_path, ignore_errors=True)
+                    if current_path.exists() and current_path.resolve() != target_path.resolve():
+                        if current_path.is_dir():
+                            shutil.rmtree(current_path, ignore_errors=True)
+                        else:
+                            current_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-                metadata = fmt.inspect(target_path)
-                if metadata.exec_relpath and (target_path / metadata.exec_relpath).is_file():
-                    record.exec_path = str(target_path / metadata.exec_relpath)
+                metadata = new_fmt.inspect(target_path)
+                record.exec_path = (
+                    str(target_path / metadata.exec_relpath)
+                    if metadata.exec_relpath
+                    and (target_path / metadata.exec_relpath).is_file()
+                    else ""
+                )
             else:
-                metadata = fmt.inspect(staged_path)
-
-                # Back up current installed binary before replacing
-                if self.config.keep_backup and current_path.is_file():
-                    self.paths.backups_dir.mkdir(parents=True, exist_ok=True)
-                    if record.backup_path:
-                        Path(record.backup_path).unlink(missing_ok=True)
-                    safe_ver = slugify_app_id(record.installed_version or "prev")
-                    backup_file = self.paths.backups_dir / f"{record.id}-{safe_ver}.AppImage"
-                    shutil.copy2(current_path, backup_file)
-                    record.backup_path = str(backup_file)
-                    record.backup_version = record.installed_version
-
-                # Swap binary cleanly into canonical <apps_dir>/<id>.AppImage
+                assert metadata is not None
                 canonical_path = apps_dir / f"{record.id}.AppImage"
                 try:
-                    in_apps_dir = current_path.expanduser().resolve().parent == apps_dir
+                    in_apps_dir = (
+                        current_path.expanduser().resolve().parent == apps_dir
+                    )
                 except OSError:
                     in_apps_dir = False
 
-                target_path = canonical_path if in_apps_dir else current_path
+                target_path = (
+                    canonical_path
+                    if (in_apps_dir or current_path.is_dir())
+                    else current_path
+                )
                 target_dir = target_path.parent
                 target_dir.mkdir(parents=True, exist_ok=True)
                 tmp_target = target_dir / f".{target_path.name}.updating"
@@ -672,15 +685,20 @@ class AppManager:
                 tmp_target.replace(target_path)
 
                 try:
-                    if current_path.resolve() != target_path.resolve() and current_path.is_file():
-                        current_path.unlink(missing_ok=True)
+                    if current_path.exists() and current_path.resolve() != target_path.resolve():
+                        if current_path.is_dir():
+                            shutil.rmtree(current_path, ignore_errors=True)
+                        else:
+                            current_path.unlink(missing_ok=True)
                 except OSError:
                     pass
 
+                record.exec_path = ""
                 if record.id == SELF_APP_ID:
                     self._cleanup_stale_self_appimages(apps_dir, keep_path=target_path)
 
             now = _utc_now()
+            record.format = new_fmt.format_id
             record.install_path = str(target_path)
             record.installed_version = release.version
             record.available_version = ""
@@ -723,10 +741,15 @@ class AppManager:
 
         backup_path = Path(record.backup_path)
         install_path = Path(record.install_path)
-        install_path.parent.mkdir(parents=True, exist_ok=True)
+        apps_dir = self.config.apps_dir.expanduser().resolve()
+        apps_dir.mkdir(parents=True, exist_ok=True)
 
         if backup_path.is_dir():
-            tmp_target = install_path.parent / f".{install_path.name}.rollback"
+            target_path = (
+                install_path if install_path.is_dir() else (apps_dir / record.id)
+            )
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_target = target_path.parent / f".{target_path.name}.rollback"
             if tmp_target.exists():
                 shutil.rmtree(tmp_target)
             shutil.copytree(backup_path, tmp_target, symlinks=True)
@@ -734,17 +757,37 @@ class AppManager:
                 shutil.rmtree(install_path)
             else:
                 install_path.unlink(missing_ok=True)
-            tmp_target.replace(install_path)
+            if target_path.exists():
+                if target_path.is_dir():
+                    shutil.rmtree(target_path)
+                else:
+                    target_path.unlink(missing_ok=True)
+            tmp_target.replace(target_path)
             shutil.rmtree(backup_path, ignore_errors=True)
+            record.format = "archive"
+            record.install_path = str(target_path)
             record.checksum_value = ""
         else:
-            tmp_target = install_path.parent / f".{install_path.name}.rollback"
+            target_path = (
+                install_path
+                if install_path.is_file()
+                else (apps_dir / f"{record.id}.AppImage")
+            )
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_target = target_path.parent / f".{target_path.name}.rollback"
             shutil.copy2(backup_path, tmp_target)
             tmp_target.chmod(0o755)
-            tmp_target.replace(install_path)
+            if install_path.is_dir():
+                shutil.rmtree(install_path)
+            elif install_path.exists() and install_path.resolve() != target_path.resolve():
+                install_path.unlink(missing_ok=True)
+            tmp_target.replace(target_path)
             backup_path.unlink(missing_ok=True)
+            record.format = "appimage"
+            record.install_path = str(target_path)
+            record.exec_path = ""
             record.checksum_algo = "sha256"
-            record.checksum_value = compute_file_hash(install_path, "sha256")
+            record.checksum_value = compute_file_hash(target_path, "sha256")
 
         record.installed_version = record.backup_version or "previous"
         record.backup_path = ""
@@ -753,9 +796,9 @@ class AppManager:
         record.updated_at = _utc_now()
 
         fmt = self._format_by_id(record.format)
-        metadata = fmt.inspect(install_path)
+        metadata = fmt.inspect(target_path)
         if record.format == "archive" and metadata.exec_relpath:
-            cand = install_path / metadata.exec_relpath
+            cand = target_path / metadata.exec_relpath
             if cand.is_file():
                 record.exec_path = str(cand)
         desktop_path, icon_path = integrate_app(
