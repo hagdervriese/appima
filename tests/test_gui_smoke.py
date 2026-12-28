@@ -53,6 +53,23 @@ class GuiSmokeTests(unittest.TestCase):
             rec = mgr.install_app(str(sample))
 
             win = MainWindow(manager=mgr)
+            # Update All button must be greyed out when no updates are available
+            self.assertFalse(win.update_all_btn.isEnabled())
+            self.assertEqual(win.update_all_btn.text(), "Update All")
+
+            # When an update is available, Update All becomes enabled with count
+            rec.available_version = "2.0.0"
+            mgr.db.upsert_app(rec)
+            win.refresh_apps()
+            self.assertTrue(win.update_all_btn.isEnabled())
+            self.assertEqual(win.update_all_btn.text(), "Update All (1)")
+
+            # Clear available_version again -> disabled
+            rec.available_version = ""
+            mgr.db.upsert_app(rec)
+            win.refresh_apps()
+            self.assertFalse(win.update_all_btn.isEnabled())
+
             self.assertEqual(win.list_layout.count(), 2)  # 1 row + trailing stretch
             row = win.list_layout.itemAt(0).widget()
             self.assertIsInstance(row, AppRowWidget)

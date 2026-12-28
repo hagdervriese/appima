@@ -298,6 +298,11 @@ class MainWindow(QMainWindow):
         self._adopt_worker: TaskWorker | None = None
         self._inspect_worker: TaskWorker | None = None
         self._self_integrate_worker: TaskWorker | None = None
+        self._update_queue: list[AppRecord] = []
+        self._batch_total: int = 0
+        self._batch_updated: list[AppRecord] = []
+        self._batch_errors: list[tuple[str, str]] = []
+        self._current_updating: AppRecord | None = None
 
         self.setWindowTitle("appima")
         self.setMinimumSize(640, 480)
@@ -340,6 +345,12 @@ class MainWindow(QMainWindow):
         self.check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check_btn.clicked.connect(self._check_updates)
         header.addWidget(self.check_btn)
+
+        self.update_all_btn = QPushButton("Update All")
+        self.update_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_all_btn.setEnabled(False)
+        self.update_all_btn.clicked.connect(self._start_update_all)
+        header.addWidget(self.update_all_btn)
 
         self.settings_btn = QPushButton("⚙")
         self.settings_btn.setToolTip("Settings")
@@ -445,6 +456,19 @@ class MainWindow(QMainWindow):
         else:
             self.self_banner.setVisible(False)
 
+        # Enable Update All only when at least one managed app has an available update
+        pending_updates = sum(1 for a in apps if a.has_update)
+        busy = bool(
+            (self._update_worker and self._update_worker.isRunning())
+            or (self._check_worker and self._check_worker.isRunning())
+        )
+        if pending_updates > 0:
+            self.update_all_btn.setText(f"Update All ({pending_updates})")
+            self.update_all_btn.setEnabled(not busy)
+        else:
+            self.update_all_btn.setText("Update All")
+            self.update_all_btn.setEnabled(False)
+
         unmanaged_part = f" · {len(unmanaged)} unmanaged" if unmanaged else ""
         self.footer_label.setText(
             f"{len(apps)} managed{unmanaged_part} · Folder: {self.manager.config.apps_dir}"
@@ -510,7 +534,10 @@ class MainWindow(QMainWindow):
     def _check_updates(self) -> None:
         if self._check_worker and self._check_worker.isRunning():
             return
+        if self._update_worker and self._update_worker.isRunning():
+            return
         self.check_btn.setEnabled(False)
+        self.update_all_btn.setEnabled(False)
         self.check_btn.setText("Checking…")
         self.footer_label.setText("Checking upstream sources for updates…")
 
@@ -539,6 +566,7 @@ class MainWindow(QMainWindow):
     def _on_check_error(self, message: str) -> None:
         self.check_btn.setEnabled(True)
         self.check_btn.setText("Check Updates")
+        self.refresh_apps()
         self.footer_label.setText(f"Update check failed: {message}")
 
     def _start_update(self, app_id: str) -> None:
@@ -547,26 +575,60 @@ class MainWindow(QMainWindow):
         rec = self.manager.get_app(app_id)
         if not rec:
             return
+        self._begin_update_batch([rec])
+
+    def _start_update_all(self) -> None:
+        if self._update_worker and self._update_worker.isRunning():
+            return
+        pending = [a for a in self.manager.list_apps() if a.has_update]
+        if not pending:
+            self.refresh_apps()
+            return
+        # Always update appima itself last so auto-restart never cuts off other updates
+        pending.sort(key=lambda a: (1 if a.id == SELF_APP_ID else 0, a.name.lower()))
+        self._begin_update_batch(pending)
+
+    def _begin_update_batch(self, records: list[AppRecord]) -> None:
+        self._update_queue = list(records)
+        self._batch_total = len(records)
+        self._batch_updated = []
+        self._batch_errors = []
+        self._current_updating = None
 
         self.check_btn.setEnabled(False)
         self.add_btn.setEnabled(False)
-        is_self = app_id == SELF_APP_ID
+        self.update_all_btn.setEnabled(False)
+        self._run_next_in_update_queue()
+
+    def _run_next_in_update_queue(self) -> None:
+        if not self._update_queue:
+            self._finish_update_batch()
+            return
+
+        rec = self._update_queue.pop(0)
+        self._current_updating = rec
+        is_self = rec.id == SELF_APP_ID
+        step_idx = len(self._batch_updated) + len(self._batch_errors) + 1
+        step_prefix = (
+            f" ({step_idx}/{self._batch_total})" if self._batch_total > 1 else ""
+        )
+
         if is_self:
             self.footer_label.setText(
-                f"Updating {rec.name}… (appima will restart automatically after update)"
+                f"Updating {rec.name}{step_prefix}… (appima will restart automatically after update)"
             )
         else:
-            self.footer_label.setText(f"Updating {rec.name}…")
+            self.footer_label.setText(f"Updating {rec.name}{step_prefix}…")
 
         self._update_worker = ProgressWorker(
-            lambda cb, cancel: self.manager.update_app(
-                app_id, progress_cb=cb, cancel_event=cancel
+            lambda cb, cancel, aid=rec.id: self.manager.update_app(
+                aid, progress_cb=cb, cancel_event=cancel
             ),
             parent=self,
         )
         self._update_worker.progress.connect(
-            lambda done, total: self._on_update_progress(
-                rec.name, done, total, is_self=is_self
+            lambda done, total, name=rec.name, prefix=step_prefix, self_upd=is_self: self._on_update_progress(
+                name, done, total, is_self=self_upd, step_prefix=prefix
             )
         )
         self._update_worker.finished_ok.connect(self._on_update_done)
@@ -574,38 +636,84 @@ class MainWindow(QMainWindow):
         self._update_worker.start()
 
     def _on_update_progress(
-        self, name: str, done: int, total: object, is_self: bool = False
+        self,
+        name: str,
+        done: int,
+        total: object,
+        is_self: bool = False,
+        step_prefix: str = "",
     ) -> None:
         suffix = " — will restart after update" if is_self else ""
         if isinstance(total, int) and total > 0:
             pct = min(100, int(done * 100 / total))
-            self.footer_label.setText(f"Updating {name}… {pct}%{suffix}")
+            self.footer_label.setText(f"Updating {name}{step_prefix}… {pct}%{suffix}")
         else:
             self.footer_label.setText(
-                f"Updating {name}… {done / (1024 * 1024):.1f} MiB{suffix}"
+                f"Updating {name}{step_prefix}… {done / (1024 * 1024):.1f} MiB{suffix}"
             )
 
     def _on_update_done(self, record: AppRecord) -> None:
+        self._batch_updated.append(record)
+        self._current_updating = None
+        if record.id == SELF_APP_ID and self.manager.config.check_interval != "off":
+            sync_update_timer(
+                self.manager.config.check_interval,
+                self.manager.paths,
+                appimage_path=Path(record.install_path),
+            )
+        self._run_next_in_update_queue()
+
+    def _on_update_error(self, message: str) -> None:
+        failed_name = self._current_updating.name if self._current_updating else "App"
+        self._batch_errors.append((failed_name, message))
+        self._current_updating = None
+        self._run_next_in_update_queue()
+
+    def _finish_update_batch(self) -> None:
         self.check_btn.setEnabled(True)
         self.add_btn.setEnabled(True)
+        self._update_worker = None
         self.refresh_apps()
-        if record.id == SELF_APP_ID:
-            if self.manager.config.check_interval != "off":
-                sync_update_timer(
-                    self.manager.config.check_interval,
-                    self.manager.paths,
-                    appimage_path=Path(record.install_path),
+
+        updated = self._batch_updated
+        errors = self._batch_errors
+        self_rec = next((r for r in updated if r.id == SELF_APP_ID), None)
+
+        if errors:
+            if len(errors) == 1 and not updated:
+                QMessageBox.critical(
+                    self, f"Update failed ({errors[0][0]})", errors[0][1]
                 )
-            self.footer_label.setText(
-                f"Updated appima to v{record.installed_version} — restarting automatically…"
-            )
+            else:
+                summary = "\n".join(f"• {name}: {err}" for name, err in errors)
+                QMessageBox.warning(
+                    self,
+                    "Some updates failed",
+                    f"Updated {len(updated)} app(s), but {len(errors)} failed:\n\n{summary}",
+                )
+
+        if self_rec is not None:
+            if len(updated) == 1:
+                self.footer_label.setText(
+                    f"Updated appima to v{self_rec.installed_version} — restarting automatically…"
+                )
+            else:
+                self.footer_label.setText(
+                    f"Updated {len(updated)} apps (including appima v{self_rec.installed_version}) — restarting automatically…"
+                )
             QTimer.singleShot(
-                1200, lambda path=record.install_path: self._restart_self(path)
+                1200, lambda path=self_rec.install_path: self._restart_self(path)
             )
-        else:
-            self.footer_label.setText(
-                f"Updated {record.name} to version {record.installed_version}."
-            )
+        elif updated:
+            if len(updated) == 1:
+                rec = updated[0]
+                self.footer_label.setText(
+                    f"Updated {rec.name} to version {rec.installed_version}."
+                )
+            else:
+                self.footer_label.setText(f"Updated {len(updated)} apps.")
+        elif errors:
+            self.footer_label.setText(f"Update failed: {errors[0][0]}.")
 
     def _restart_self(self, binary_path: str) -> None:
         try:
@@ -647,12 +755,6 @@ class MainWindow(QMainWindow):
     def _on_self_integrate_error(self, message: str) -> None:
         self.integrate_self_btn.setEnabled(True)
         QMessageBox.warning(self, "Self-integration failed", message)
-        self.refresh_apps()
-
-    def _on_update_error(self, message: str) -> None:
-        self.check_btn.setEnabled(True)
-        self.add_btn.setEnabled(True)
-        QMessageBox.critical(self, "Update failed", message)
         self.refresh_apps()
 
     def _inspect_unmanaged_item(self, raw_path: str) -> None:
