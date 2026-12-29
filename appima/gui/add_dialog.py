@@ -37,6 +37,7 @@ class AddAppDialog(QDialog):
         super().__init__(parent)
         self.manager = manager
         self.installed_record: AppRecord | None = None
+        self.terminal_install_message: str = ""
         self._preview_worker: TaskWorker | None = None
         self._preflight_worker: TaskWorker | None = None
         self._install_worker: ProgressWorker | None = None
@@ -180,12 +181,17 @@ class AddAppDialog(QDialog):
         prefill = self.name_edit.text().strip()
         if prefill:
             dlg.query_edit.setText(prefill)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_candidate:
-            cand = dlg.selected_candidate
-            self.source_edit.setText(cand.source)
-            self.name_edit.setText(cand.app_name)
-            self.pattern_edit.setText(cand.asset_pattern)
-            self._inspect_source()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            if dlg.launched_terminal_install:
+                self.terminal_install_message = dlg.launched_terminal_install
+                self.accept()
+                return
+            if dlg.selected_candidate:
+                cand = dlg.selected_candidate
+                self.source_edit.setText(cand.source)
+                self.name_edit.setText(cand.app_name)
+                self.pattern_edit.setText(cand.asset_pattern)
+                self._inspect_source()
 
     def _on_source_changed(self, text: str) -> None:
         has_text = bool(text.strip())

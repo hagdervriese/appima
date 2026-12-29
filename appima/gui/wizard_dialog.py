@@ -88,6 +88,7 @@ class AppWizardDialog(QDialog):
         super().__init__(parent)
         self.manager = manager
         self.selected_candidate: AppCandidate | None = None
+        self.launched_terminal_install: str = ""
         self._agy_status: AgyStatus | None = None
         self._agy_check_worker: TaskWorker | None = None
         self._discovery_thread: _DiscoveryThread | None = None
@@ -461,7 +462,8 @@ class AppWizardDialog(QDialog):
         if cand.is_arch:
             ok, msg = launch_pacman_install_in_terminal(cand.source)
             if ok:
-                self.status_label.setText(msg)
+                self.launched_terminal_install = msg
+                self.accept()
             else:
                 QMessageBox.information(self, "Arch pacman install", msg)
             return

@@ -482,6 +482,8 @@ class MainWindow(QMainWindow):
                 self.footer_label.setText(
                     f"Installed {dialog.installed_record.name} ({dialog.installed_record.installed_version})"
                 )
+            elif dialog.terminal_install_message:
+                self.footer_label.setText(dialog.terminal_install_message)
 
     def _open_details(self, app_id: str) -> None:
         try:

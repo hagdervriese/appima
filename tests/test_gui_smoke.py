@@ -143,7 +143,19 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(
                 wiz_dlg.action_btn.text(), "Install 'sample' via pacman…"
             )
-            wiz_dlg.reject()
+
+            # Clicking pacman install closes AppWizardDialog cleanly when launched
+            from unittest import mock
+
+            with mock.patch(
+                "appima.gui.wizard_dialog.launch_pacman_install_in_terminal",
+                return_value=(True, "Opened konsole to run: sudo pacman -S sample"),
+            ):
+                wiz_dlg._on_action_clicked()
+            self.assertEqual(
+                wiz_dlg.result(), AppWizardDialog.DialogCode.Accepted
+            )
+            self.assertIn("sudo pacman -S sample", wiz_dlg.launched_terminal_install)
             add_dlg.close()
             settings_dlg = SettingsDialog(mgr, parent=win)
             self.assertIn(__version__, settings_dlg.version_label.text())
