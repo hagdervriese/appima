@@ -105,6 +105,45 @@ class GuiSmokeTests(unittest.TestCase):
             from appima.gui.unmanaged_dialog import UnmanagedDetailsDialog
 
             add_dlg = AddAppDialog(mgr, parent=win)
+            self.assertEqual(add_dlg.wizard_btn.text(), "App Wizard…")
+
+            # Verify AppWizardDialog opens cleanly and handles candidate action labels
+            from appima.core.discovery import AppCandidate, DiscoveryResult
+            from appima.gui.wizard_dialog import AppWizardDialog
+
+            wiz_dlg = AppWizardDialog(mgr, parent=add_dlg, check_agy_on_open=False)
+            wiz_dlg._on_search_done(
+                DiscoveryResult(
+                    query="sample",
+                    candidates=[
+                        AppCandidate(
+                            source_kind="direct",
+                            title="Sample (Developer Direct Download)",
+                            app_name="Sample",
+                            source="https://example.org/Sample.AppImage",
+                            version="2.0.0",
+                            verified=True,
+                            via_agy=True,
+                        ),
+                        AppCandidate(
+                            source_kind="arch",
+                            title="sample (Arch extra)",
+                            app_name="sample",
+                            source="sample",
+                            version="2.0.0-1",
+                            verified=True,
+                        ),
+                    ],
+                )
+            )
+            self.assertEqual(wiz_dlg.results_list.count(), 2)
+            self.assertTrue(wiz_dlg.action_btn.isEnabled())
+            self.assertEqual(wiz_dlg.action_btn.text(), "Use in Add App")
+            wiz_dlg.results_list.setCurrentRow(1)
+            self.assertEqual(
+                wiz_dlg.action_btn.text(), "Install 'sample' via pacman…"
+            )
+            wiz_dlg.reject()
             add_dlg.close()
             settings_dlg = SettingsDialog(mgr, parent=win)
             self.assertIn(__version__, settings_dlg.version_label.text())

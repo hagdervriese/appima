@@ -26,6 +26,7 @@ from appima.core.models import AppimaError, AppRecord, DesktopConflict, ReleaseI
 from appima.formats.appimage import _guess_name_and_version
 from appima.formats.archive import _guess_archive_name_and_version, is_archive_file
 from appima.gui.conflict_dialog import ResolveConflictDialog
+from appima.gui.wizard_dialog import AppWizardDialog
 from appima.gui.workers import ProgressWorker, TaskWorker
 
 
@@ -74,6 +75,13 @@ class AddAppDialog(QDialog):
         self.browse_btn = QPushButton("Browse…")
         self.browse_btn.clicked.connect(self._browse_file)
         source_row.addWidget(self.browse_btn)
+
+        self.wizard_btn = QPushButton("App Wizard…")
+        self.wizard_btn.setToolTip(
+            "Search for verified Linux install sources by app name"
+        )
+        self.wizard_btn.clicked.connect(self._open_wizard)
+        source_row.addWidget(self.wizard_btn)
         root.addLayout(source_row)
 
         # Checksum row
@@ -167,6 +175,18 @@ class AddAppDialog(QDialog):
         if path:
             self.source_edit.setText(path)
 
+    def _open_wizard(self) -> None:
+        dlg = AppWizardDialog(self.manager, parent=self)
+        prefill = self.name_edit.text().strip()
+        if prefill:
+            dlg.query_edit.setText(prefill)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_candidate:
+            cand = dlg.selected_candidate
+            self.source_edit.setText(cand.source)
+            self.name_edit.setText(cand.app_name)
+            self.pattern_edit.setText(cand.asset_pattern)
+            self._inspect_source()
+
     def _on_source_changed(self, text: str) -> None:
         has_text = bool(text.strip())
         self.install_btn.setEnabled(has_text)
@@ -194,6 +214,7 @@ class AddAppDialog(QDialog):
     def _set_busy(self, busy: bool, message: str = "") -> None:
         self.source_edit.setEnabled(not busy)
         self.browse_btn.setEnabled(not busy)
+        self.wizard_btn.setEnabled(not busy)
         self.checksum_edit.setEnabled(not busy)
         self.name_edit.setEnabled(not busy)
         self.pattern_edit.setEnabled(not busy)
